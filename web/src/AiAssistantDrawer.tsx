@@ -4,6 +4,7 @@ import { formatMoneyCompact } from "./formatMoney";
 import {
   parseChatResponse,
   parseSavingsWhatIfResponse,
+  type ChatCitation,
   type ChatIntent,
   type ChatSelection,
   type SavingsRecommendationResponse,
@@ -17,6 +18,7 @@ type ChatMessage = {
   intent?: ChatIntent;
   savings?: SavingsRecommendationResponse | null;
   whatIf?: SavingsWhatIfResponse | null;
+  citations?: ChatCitation[];
 };
 
 const prompts = [
@@ -123,6 +125,7 @@ export const AiAssistantDrawer = ({
         intent: response.intent,
         savings: response.savingsRecommendations,
         whatIf,
+        citations: response.citations,
       }]);
       if (response.intent === "POLICY_SEARCH") {
         onClose();
@@ -167,6 +170,17 @@ export const AiAssistantDrawer = ({
             {messages.map((message) => (
               <div key={message.id} className={`assistant-message ${message.role}`}>
                 <p>{message.text}</p>
+                {message.citations && message.citations.length > 0 && (
+                  <ul className="assistant-citations" aria-label="답변 근거">
+                    {message.citations.map((citation) => (
+                      <li key={citation.evidenceId}>
+                        {citation.url
+                          ? <a href={citation.url} target="_blank" rel="noopener noreferrer">{citation.title}</a>
+                          : citation.title}
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 {message.savings && message.savings.recommendations.length > 0 && (
                   <div className="assistant-savings-list">
                     {message.savings.recommendations.map((item) => (

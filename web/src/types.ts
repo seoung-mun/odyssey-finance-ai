@@ -291,6 +291,14 @@ export type ChatResponse = {
   sessionMode: "STATEFUL" | "STATELESS_FALLBACK";
   message: string;
   savingsRecommendations: SavingsRecommendationResponse | null;
+  answerSource: "FIXED" | "GROUNDED" | "FALLBACK";
+  citations: ChatCitation[];
+};
+export type ChatCitation = {
+  evidenceId: string;
+  type: "POLICY" | "SAVINGS";
+  title: string;
+  url: string | null;
 };
 
 type RecordValue = Record<string, unknown>;
@@ -960,5 +968,15 @@ export const parseChatResponse = (value: unknown): ChatResponse => {
     savingsRecommendations: recommendations === null || recommendations === undefined
       ? null
       : parseSavingsRecommendationResponse(recommendations),
+    answerSource: enumValue(item.answerSource, ["FIXED", "GROUNDED", "FALLBACK"]),
+    citations: array(item.citations, (value): ChatCitation => {
+      const citation = record(value);
+      return {
+        evidenceId: string(citation.evidenceId),
+        type: enumValue(citation.type, ["POLICY", "SAVINGS"]),
+        title: string(citation.title),
+        url: nullableString(citation.url),
+      };
+    }),
   };
 };

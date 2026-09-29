@@ -1007,3 +1007,5 @@ code { color: var(--ink); }
   .plan-workflow-actions button, .replan-current-heading button, .replan-apply-bar button { flex: 1; width: 100%; }
   .replan-apply-bar > div:last-child { align-items: stretch; }
 }
+.assistant-citations { margin: .5rem 0 0; padding-left: 1.1rem; font-size: .85rem; color: #727b89; }
+.assistant-citations a { color: inherit; text-decoration: underline; }

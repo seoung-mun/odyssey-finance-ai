@@ -114,6 +114,8 @@ it("renders chat savings Top 3 without making a second recommendation GET", asyn
       sessionMode: "STATEFUL",
       message: "현재 계획에 맞는 적금 추천입니다.",
       savingsRecommendations: savings,
+      answerSource: "FIXED",
+      citations: [],
     }),
   };
   render(<DashboardDialogs api={api} goalId={3} currentPlanVersionId={8} />);
@@ -122,6 +124,28 @@ it("renders chat savings Top 3 without making a second recommendation GET", asyn
   await userEvent.click(screen.getByRole("button", { name: "내 계획에 맞는 적금 추천해줘" }));
   expect(await screen.findByText("오디세이은행 · 목표 적금")).toBeInTheDocument();
   expect(api.get).not.toHaveBeenCalledWith("/savings/recommendations", expect.any(Function));
+});
+
+it("shows grounded chat answers with links to their official sources", async () => {
+  const api = {
+    get: vi.fn(),
+    post: vi.fn().mockResolvedValue({
+      sessionId: "34e3c490-7a61-4ea4-a223-302cda850381",
+      intent: "UNKNOWN",
+      sessionMode: "STATEFUL",
+      message: "청년 월세 지원을 확인해 보세요.",
+      savingsRecommendations: null,
+      answerSource: "GROUNDED",
+      citations: [{ evidenceId: "P7", type: "POLICY", title: "청년 월세 지원", url: "https://example.go.kr/p7" }],
+    }),
+  };
+  render(<DashboardDialogs api={api} goalId={3} currentPlanVersionId={8} />);
+
+  await userEvent.click(screen.getByRole("button", { name: "AI 도우미 열기" }));
+  await userEvent.type(screen.getByLabelText("메시지"), "월세 지원 있어?");
+  await userEvent.click(screen.getByRole("button", { name: "보내기" }));
+  expect(await screen.findByText("청년 월세 지원을 확인해 보세요.")).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "청년 월세 지원" })).toHaveAttribute("href", "https://example.go.kr/p7");
 });
 
 it("opens the existing policy dialog for the POLICY_SEARCH chat intent", async () => {
@@ -133,6 +157,8 @@ it("opens the existing policy dialog for the POLICY_SEARCH chat intent", async (
       sessionMode: "STATELESS_FALLBACK",
       message: "정책 탐색을 시작합니다.",
       savingsRecommendations: null,
+      answerSource: "FIXED",
+      citations: [],
     }),
   };
   render(<DashboardDialogs api={api} goalId={3} currentPlanVersionId={8} />);
