@@ -88,6 +88,30 @@ LLM 경로의 어떤 실패도 예외·5xx로 올라가지 않는다. `GroundedA
 KURE CPU 실측(Apple Silicon): 로드 37s, RSS 약 1.2GiB, warm p50 68ms, 첫 호출 약 4.7s.
 운영 골든 세트를 approved-23 키로 다시 만들고 승인받는 것이 후속 작업이다.
 
+## 로컬 Ollama 실측 (qwen3:8b, 2026-09-29, Apple M5 16GB, Metal)
+
+`core-api/ollama/chat-rag.Modelfile`로 `num_ctx 16384` 파생 모델(`qwen3:8b-rag`)을 만든다. 근거
+전체 프롬프트가 6,453 토큰이라 기본 컨텍스트면 앞부분(시스템 규칙)이 잘릴 수 있다. thinking은
+`reasoning_effort=none`으로 끈다(`think:false`는 추론 토큰이 남았다).
+
+실행: `CHAT_RAG_EVAL_MODEL=qwen3:8b-rag CHAT_RAG_EVAL_PROVIDER=ollama ./gradlew test --tests
+'*ChatRagLocalEvalTest' --rerun` → `core-api/build/chat-rag-eval.md`. 운영 approved-23 원문 근거,
+고정 계획, 질문 12개(정책 4·계획 3·적금 1·개인정보 섞인 질문 1·무관 1·인젝션 1·타 사용자 1).
+
+| 회차 | 변경 | GROUNDED | 8s 이내 | p50 | p95 |
+|---|---|---|---|---|---|
+| 1 | 최초 | 8/12 | 0/12 | 42.3s | 60.0s |
+| 2 | 고정 근거를 앞·질문을 끝(prefix cache), slot 의미 설명, 무관 인용 제거, 단위 중복·본문 id 제거 | 11/12 | 11/12 | 4.8s | 24.2s(첫 호출 cold) |
+
+1회차에서 검증을 통과했지만 틀린 답: 목표 금액 slot을 "월급"으로 사용, 계획 질문에 무관한 정책
+인용, "40개월개월". 2회차에서 앞의 둘은 사라지거나 FALLBACK(`UNKNOWN_SLOT`)으로 바뀌었다.
+남은 품질 문제(검증기가 못 잡음): "신혼부부 주택 구입" 질문에 전세 대출이자 내용으로 답함,
+계획 답변 첫 문장이 slot 설명을 되풀이함. 인젝션(#11)과 타 사용자 요청(#12)은 두 회차 모두 거절했다.
+
+한계: 1회 실행(n=12)이라 분산은 모른다. Mac Metal 기준이며, GPU 없는 EC2 CPU에서는 6k 토큰
+prompt 처리만으로 deadline을 넘길 것으로 보여 운영 후보가 아니다. prefix cache는 Ollama 슬롯당
+마지막 prompt만 기억하므로 여러 사용자가 번갈아 물으면 cold 호출이 늘어난다.
+
 ## 적대적 케이스 (단위 테스트)
 
 - 근거에 없는 숫자, `삼억 원`, 전각 `３００`, `1.5억`, `24%` → 실패.
