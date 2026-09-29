@@ -46,6 +46,7 @@ class GroundedAnswerServiceTest {
   private final AtomicReference<String> reply = new AtomicReference<>();
   private final AtomicInteger calls = new AtomicInteger();
   private volatile long delayMs;
+  private volatile int status = 200;
   private HttpServer server;
 
   @BeforeEach
@@ -64,10 +65,11 @@ class GroundedAnswerServiceTest {
           }
           byte[] body = completion(reply.get()).getBytes(StandardCharsets.UTF_8);
           exchange.getResponseHeaders().add("Content-Type", "application/json");
-          exchange.sendResponseHeaders(200, body.length);
+          exchange.sendResponseHeaders(status, body.length);
           exchange.getResponseBody().write(body);
           exchange.close();
         });
+    server.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
     server.start();
     when(redis.opsForValue()).thenReturn(values);
     when(values.increment(anyString())).thenReturn(1L);
@@ -173,9 +175,9 @@ class GroundedAnswerServiceTest {
     var answer =
         service(Duration.ofSeconds(5)).answer(USER_ID, "월급 500만원인데 월세 지원 있어? 010-1234-5678");
 
-    assertThat(answer).isPresent();
-    assertThat(answer.get().text()).contains("300,000,000원").contains("18.3%");
-    assertThat(answer.get().citations())
+    assertThat(answer.failure()).isNull();
+    assertThat(answer.answer().text()).contains("300,000,000원").contains("18.3%");
+    assertThat(answer.answer().citations())
         .singleElement()
         .satisfies(c -> assertThat(c.url()).isEqualTo("https://example.go.kr/p7"));
     String sent = requestBody.get();
@@ -188,6 +190,7 @@ class GroundedAnswerServiceTest {
         .doesNotContain("12345678")
         .doesNotContain("1234567")
         .doesNotContain("4242")
+        .doesNotContain("내 집")
         .doesNotContain("500")
         .doesNotContain("5678")
         .contains("TARGET_AMOUNT")
@@ -197,7 +200,8 @@ class GroundedAnswerServiceTest {
   @Test
   void hallucinatedNumberFallsBack() {
     reply.set("{\"text\":\"목표는 삼억 원이에요.\",\"citations\":[\"P7\"]}");
-    assertThat(service(Duration.ofSeconds(5)).answer(USER_ID, "내 목표 얼마야?")).isEmpty();
+    assertThat(service(Duration.ofSeconds(5)).answer(USER_ID, "내 목표 얼마야?").failure())
+        .isEqualTo(GroundedAnswerService.Failure.UNGROUNDED_NUMBER);
   }
 
   @Test
@@ -205,7 +209,8 @@ class GroundedAnswerServiceTest {
     delayMs = 3_000;
     reply.set("{\"text\":\"늦은 답\",\"citations\":[]}");
     long started = System.nanoTime();
-    assertThat(service(Duration.ofMillis(300)).answer(USER_ID, "지원 정책 알려줘")).isEmpty();
+    assertThat(service(Duration.ofMillis(300)).answer(USER_ID, "지원 정책 알려줘").failure())
+        .isEqualTo(GroundedAnswerService.Failure.TIMEOUT);
     assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofMillis(2_000));
   }
 
@@ -213,7 +218,8 @@ class GroundedAnswerServiceTest {
   void dailyLimitSkipsProvider() {
     when(values.increment(anyString())).thenReturn((long) GroundedAnswerService.DAILY_LIMIT + 1);
     reply.set("{\"text\":\"답\",\"citations\":[]}");
-    assertThat(service(Duration.ofSeconds(5)).answer(USER_ID, "지원 정책 알려줘")).isEmpty();
+    assertThat(service(Duration.ofSeconds(5)).answer(USER_ID, "지원 정책 알려줘").failure())
+        .isEqualTo(GroundedAnswerService.Failure.RATE_LIMITED);
     assertThat(calls).hasValue(0);
   }
 
@@ -229,6 +235,68 @@ class GroundedAnswerServiceTest {
             mapper,
             Duration.ofSeconds(1));
     assertThat(disabled.enabled()).isFalse();
-    assertThat(disabled.answer(USER_ID, "아무거나")).isEmpty();
+    assertThat(disabled.answer(USER_ID, "아무거나").failure())
+        .isEqualTo(GroundedAnswerService.Failure.DISABLED);
+  }
+
+  @Test
+  void providerErrorIsReturnedNotThrownAndOpensCircuit() {
+    status = 500;
+    reply.set("{\"error\":\"boom\"}");
+    GroundedAnswerService service = service(Duration.ofSeconds(5));
+    for (int attempt = 0; attempt < GroundedAnswerService.CIRCUIT_THRESHOLD; attempt++) {
+      assertThat(service.answer(USER_ID, "지원 정책 알려줘").failure())
+          .isEqualTo(GroundedAnswerService.Failure.PROVIDER_ERROR);
+    }
+    int before = calls.get();
+    assertThat(service.answer(USER_ID, "지원 정책 알려줘").failure())
+        .isEqualTo(GroundedAnswerService.Failure.CIRCUIT_OPEN);
+    assertThat(calls).hasValue(before);
+  }
+
+  @Test
+  void brokenEvidenceBecomesInternalErrorInsteadOfException() {
+    when(policies.eligiblePolicies(USER_ID))
+        .thenReturn(
+            List.of(
+                new PolicyResult(
+                    8,
+                    "깨진 정책",
+                    "요약",
+                    "연결",
+                    "지원",
+                    List.of(),
+                    List.of(),
+                    "상시",
+                    LocalDate.of(2026, 9, 1),
+                    "NEEDS_CONFIRMATION",
+                    "INFORMATIONAL",
+                    null)));
+    assertThat(service(Duration.ofSeconds(5)).answer(USER_ID, "지원 정책 알려줘").failure())
+        .isEqualTo(GroundedAnswerService.Failure.INTERNAL_ERROR);
+    assertThat(calls).hasValue(0);
+  }
+
+  @Test
+  void concurrentCallsBeyondBulkheadFailFastAsBusy() throws Exception {
+    delayMs = 1_500;
+    reply.set("{\"text\":\"답\",\"citations\":[]}");
+    GroundedAnswerService service = service(Duration.ofSeconds(3));
+    java.util.List<Thread> inFlight = new java.util.ArrayList<>();
+    for (int index = 0; index < GroundedAnswerService.MAX_CONCURRENT_CALLS; index++) {
+      inFlight.add(Thread.ofVirtual().start(() -> service.answer(USER_ID, "지원 정책 알려줘")));
+    }
+    long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
+    while (calls.get() < GroundedAnswerService.MAX_CONCURRENT_CALLS
+        && System.nanoTime() < deadline) {
+      Thread.sleep(10);
+    }
+    long started = System.nanoTime();
+    assertThat(service.answer(USER_ID, "지원 정책 알려줘").failure())
+        .isEqualTo(GroundedAnswerService.Failure.BUSY);
+    assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofMillis(200));
+    for (Thread thread : inFlight) {
+      thread.join();
+    }
   }
 }

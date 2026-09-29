@@ -31,7 +31,8 @@ public final class ChatDtos {
       String message,
       RecommendationListResponse savingsRecommendations,
       String answerSource,
-      List<ChatCitation> citations) {}
+      List<ChatCitation> citations,
+      String answerFailure) {}
 
   /** 근거 기반 답변이 인용한 근거. url은 정책만 있다. */
   public record ChatCitation(String evidenceId, String type, String title, String url) {}

@@ -85,7 +85,8 @@ class ChatServiceTest {
     var citation = new ChatDtos.ChatCitation("P7", "POLICY", "청년 월세 지원", "https://example.go.kr");
     when(groundedAnswers.answer(7, "월세 지원 있어?"))
         .thenReturn(
-            Optional.of(new GroundedAnswerService.GroundedAnswer("있어요.", List.of(citation))));
+            new GroundedAnswerService.GroundedResult(
+                new GroundedAnswerService.GroundedAnswer("있어요.", List.of(citation)), null));
 
     var result = service.respond(7, new ChatRequest(null, "월세 지원 있어?", null));
 
@@ -100,13 +101,31 @@ class ChatServiceTest {
     when(sessions.find(any())).thenReturn(Optional.empty());
     when(classifier.classify("질문")).thenReturn(ChatIntent.UNKNOWN);
     when(groundedAnswers.enabled()).thenReturn(true);
-    when(groundedAnswers.answer(7, "질문")).thenReturn(Optional.empty());
+    when(groundedAnswers.answer(7, "질문"))
+        .thenReturn(
+            GroundedAnswerService.GroundedResult.failed(GroundedAnswerService.Failure.TIMEOUT));
 
     var result = service.respond(7, new ChatRequest(null, "질문", null));
 
     assertThat(result.answerSource()).isEqualTo("FALLBACK");
+    assertThat(result.answerFailure()).isEqualTo("TIMEOUT");
     assertThat(result.message()).isEqualTo(ChatService.UNKNOWN_MESSAGE);
     assertThat(result.citations()).isEmpty();
+  }
+
+  @Test
+  void unexpectedGroundedAnswerExceptionStillReturnsFallback() {
+    when(sessions.tryLock(any(), any())).thenReturn(true);
+    when(sessions.find(any())).thenReturn(Optional.empty());
+    when(classifier.classify("질문")).thenReturn(ChatIntent.UNKNOWN);
+    when(groundedAnswers.enabled()).thenReturn(true);
+    when(groundedAnswers.answer(7, "질문")).thenThrow(new IllegalStateException("bug"));
+
+    var result = service.respond(7, new ChatRequest(null, "질문", null));
+
+    assertThat(result.answerSource()).isEqualTo("FALLBACK");
+    assertThat(result.answerFailure()).isEqualTo("INTERNAL_ERROR");
+    verify(sessions).unlock(any(), any());
   }
 
   @Test

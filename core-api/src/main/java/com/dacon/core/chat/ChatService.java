@@ -3,6 +3,7 @@ package com.dacon.core.chat;
 import com.dacon.core.chat.ChatDtos.ChatRequest;
 import com.dacon.core.chat.ChatDtos.ChatResponse;
 import com.dacon.core.chat.ChatSessionRepository.SessionState;
+import com.dacon.core.chat.GroundedAnswerService.GroundedResult;
 import com.dacon.core.error.ApiException;
 import com.dacon.core.savings.SavingsDtos.RecommendationListResponse;
 import com.dacon.core.savings.SavingsRecommendationService;
@@ -101,18 +102,36 @@ public class ChatService {
         intent == ChatIntent.SAVINGS_RECOMMENDATION ? savings.recommendations(userId) : null;
     if (intent != ChatIntent.UNKNOWN || !groundedAnswers.enabled()) {
       return new ChatResponse(
-          sessionId, intent, mode, message(intent), recommendations, "FIXED", List.of());
+          sessionId, intent, mode, message(intent), recommendations, "FIXED", List.of(), null);
     }
-    return groundedAnswers
-        .answer(userId, userMessage)
-        .map(
-            answer ->
-                new ChatResponse(
-                    sessionId, intent, mode, answer.text(), null, "GROUNDED", answer.citations()))
-        .orElseGet(
-            () ->
-                new ChatResponse(
-                    sessionId, intent, mode, message(intent), null, "FALLBACK", List.of()));
+    GroundedResult result;
+    try {
+      result = groundedAnswers.answer(userId, userMessage);
+    } catch (RuntimeException exception) {
+      // answer()는 예외를 던지지 않도록 만들었지만, LLM 경로 결함이 챗 전체 500이 되지 않게 한 번 더 막는다.
+      log.warn("근거 기반 답변 경로에서 예상하지 못한 예외가 발생했습니다.", exception);
+      result = GroundedResult.failed(GroundedAnswerService.Failure.INTERNAL_ERROR);
+    }
+    if (result.answer() != null) {
+      return new ChatResponse(
+          sessionId,
+          intent,
+          mode,
+          result.answer().text(),
+          null,
+          "GROUNDED",
+          result.answer().citations(),
+          null);
+    }
+    return new ChatResponse(
+        sessionId,
+        intent,
+        mode,
+        message(intent),
+        null,
+        "FALLBACK",
+        List.of(),
+        result.failure().name());
   }
 
   private String message(ChatIntent intent) {

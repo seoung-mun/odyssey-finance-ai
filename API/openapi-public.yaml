@@ -1264,6 +1264,11 @@ components:
           allOf: [{ $ref: '#/components/schemas/SavingsRecommendationList' }]
           nullable: true
         answerSource: { type: string, enum: [FIXED, GROUNDED, FALLBACK] }
+        answerFailure:
+          type: string
+          nullable: true
+          description: answerSource=FALLBACK일 때만 값이 있다. LLM 경로 실패는 항상 200과 이 사유로 반환한다.
+          enum: [DISABLED, CIRCUIT_OPEN, BUSY, RATE_LIMITED, TIMEOUT, PROVIDER_ERROR, INVALID_OUTPUT, UNGROUNDED_NUMBER, UNKNOWN_CITATION, UNKNOWN_SLOT, INTERNAL_ERROR]
         citations:
           type: array
           maxItems: 50

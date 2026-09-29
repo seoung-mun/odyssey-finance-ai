@@ -26,8 +26,10 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
@@ -42,6 +44,11 @@ import org.springframework.stereotype.Service;
 @Service
 public class GroundedAnswerService {
   static final int DAILY_LIMIT = 30;
+  // Tomcat 요청 스레드가 외부 LLM 대기로 고갈되지 않도록 동시 호출을 제한한다.
+  static final int MAX_CONCURRENT_CALLS = 8;
+  static final int CIRCUIT_THRESHOLD = 5;
+  static final Duration CIRCUIT_OPEN_FOR = Duration.ofSeconds(30);
+  private static final ExecutorService CALLS = Executors.newVirtualThreadPerTaskExecutor();
   private static final Logger log = LoggerFactory.getLogger(GroundedAnswerService.class);
   private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
   private static final String SYSTEM =
@@ -65,6 +72,9 @@ public class GroundedAnswerService {
   private final StringRedisTemplate redis;
   private final ObjectMapper mapper;
   private final Duration timeout;
+  private final Semaphore permits = new Semaphore(MAX_CONCURRENT_CALLS);
+  private final AtomicInteger consecutiveProviderFailures = new AtomicInteger();
+  private volatile long circuitOpenUntil; // 0이면 닫힘
 
   @Autowired
   public GroundedAnswerService(
@@ -100,45 +110,89 @@ public class GroundedAnswerService {
     return chatClient != null;
   }
 
-  public Optional<GroundedAnswer> answer(int userId, String message) {
+  /**
+   * 어떤 실패도 예외로 올리지 않고 {@link GroundedResult#failure()}로 돌려준다. 호출자는 실패 사유를 응답에 그대로 싣고 고정 문구로 대체한다.
+   */
+  public GroundedResult answer(int userId, String message) {
     long started = System.nanoTime();
-    if (!enabled() || !withinDailyLimit(userId)) {
-      return Optional.empty();
-    }
-    Evidence evidence = evidence(userId);
-    Optional<GroundedAnswer> result;
-    String reason;
-    try {
-      String raw = call(request(message, evidence));
-      JsonNode json = mapper.readTree(jsonObject(raw));
-      String text = json.path("text").asText("");
-      List<String> citations = new ArrayList<>();
-      json.path("citations").forEach(node -> citations.add(node.asText()));
-      reason =
-          GroundedAnswerValidator.validate(
-                  text, citations, evidence.texts(), evidence.slots().keySet())
-              .orElse(null);
-      result =
-          reason == null
-              ? Optional.of(
-                  new GroundedAnswer(
-                      substitute(text, evidence.slots()),
-                      citations.stream().distinct().map(evidence.citations()::get).toList()))
-              : Optional.empty();
-    } catch (TimeoutException exception) {
-      reason = "TIMEOUT";
-      result = Optional.empty();
-    } catch (Exception exception) {
-      reason = exception.getClass().getSimpleName();
-      result = Optional.empty();
+    GroundedResult result;
+    int evidenceCount = 0;
+    if (!enabled()) {
+      result = GroundedResult.failed(Failure.DISABLED);
+    } else if (circuitOpenUntil != 0 && System.nanoTime() - circuitOpenUntil < 0) {
+      result = GroundedResult.failed(Failure.CIRCUIT_OPEN);
+    } else if (!permits.tryAcquire()) {
+      result = GroundedResult.failed(Failure.BUSY);
+    } else {
+      try {
+        if (!withinDailyLimit(userId)) {
+          result = GroundedResult.failed(Failure.RATE_LIMITED);
+        } else {
+          Evidence evidence = evidence(userId);
+          evidenceCount = evidence.texts().size();
+          result = generate(message, evidence);
+        }
+      } catch (RuntimeException exception) {
+        result = GroundedResult.failed(Failure.INTERNAL_ERROR);
+      } finally {
+        permits.release();
+      }
+      recordProviderOutcome(result.failure());
     }
     log.info(
-        "chat rag result={} reason={} evidence={} latencyMs={}",
-        result.isPresent() ? "GROUNDED" : "FALLBACK",
-        reason,
-        evidence.texts().size(),
+        "chat rag result={} evidence={} latencyMs={}",
+        result.failure() == null ? "GROUNDED" : result.failure(),
+        evidenceCount,
         Duration.ofNanos(System.nanoTime() - started).toMillis());
     return result;
+  }
+
+  private GroundedResult generate(String message, Evidence evidence) {
+    String raw;
+    try {
+      raw = call(request(message, evidence));
+    } catch (TimeoutException exception) {
+      return GroundedResult.failed(Failure.TIMEOUT);
+    } catch (ExecutionException exception) {
+      return GroundedResult.failed(Failure.PROVIDER_ERROR);
+    } catch (InterruptedException exception) {
+      Thread.currentThread().interrupt();
+      return GroundedResult.failed(Failure.TIMEOUT);
+    }
+    String text;
+    List<String> citations = new ArrayList<>();
+    try {
+      JsonNode json = mapper.readTree(jsonObject(raw));
+      text = json.path("text").asText("");
+      json.path("citations").forEach(node -> citations.add(node.asText()));
+    } catch (Exception exception) {
+      return GroundedResult.failed(Failure.INVALID_OUTPUT);
+    }
+    Optional<String> invalid =
+        GroundedAnswerValidator.validate(
+            text, citations, evidence.texts(), evidence.slots().keySet());
+    if (invalid.isPresent()) {
+      return GroundedResult.failed(
+          invalid.get().equals("EMPTY_TEXT")
+              ? Failure.INVALID_OUTPUT
+              : Failure.valueOf(invalid.get()));
+    }
+    return GroundedResult.ok(
+        new GroundedAnswer(
+            substitute(text, evidence.slots()),
+            citations.stream().distinct().map(evidence.citations()::get).toList()));
+  }
+
+  // ponytail: 연속 실패 횟수 기반 단순 circuit breaker다. 인스턴스가 늘면 Redis 공유 상태로 옮긴다.
+  private void recordProviderOutcome(Failure failure) {
+    if (failure == Failure.TIMEOUT || failure == Failure.PROVIDER_ERROR) {
+      if (consecutiveProviderFailures.incrementAndGet() >= CIRCUIT_THRESHOLD) {
+        circuitOpenUntil = System.nanoTime() + CIRCUIT_OPEN_FOR.toNanos();
+        consecutiveProviderFailures.set(0);
+      }
+    } else if (failure != Failure.RATE_LIMITED) {
+      consecutiveProviderFailures.set(0);
+    }
   }
 
   private boolean withinDailyLimit(int userId) {
@@ -155,27 +209,30 @@ public class GroundedAnswerService {
     }
   }
 
-  private String call(String request) throws Exception {
-    try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
-      Future<String> future =
-          executor.submit(() -> chatClient.prompt().system(SYSTEM).user(request).call().content());
-      try {
-        return future.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
-      } catch (TimeoutException | ExecutionException exception) {
-        future.cancel(true);
-        throw exception;
-      }
+  private String call(String request)
+      throws TimeoutException, ExecutionException, InterruptedException {
+    // 공유 executor를 쓴다. try-with-resources close()는 작업 종료를 기다려 deadline을 넘길 수 있다.
+    Future<String> future =
+        CALLS.submit(() -> chatClient.prompt().system(SYSTEM).user(request).call().content());
+    try {
+      return future.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+    } finally {
+      future.cancel(true);
     }
   }
 
-  private String request(String message, Evidence evidence) throws Exception {
+  private String request(String message, Evidence evidence) {
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("question", GroundedAnswerValidator.mask(message));
     body.put("plan", evidence.plan());
     List<Map<String, String>> items = new ArrayList<>();
     evidence.texts().forEach((id, text) -> items.add(Map.of("id", id, "text", text)));
     body.put("evidence", items);
-    return mapper.writeValueAsString(body);
+    try {
+      return mapper.writeValueAsString(body);
+    } catch (com.fasterxml.jackson.core.JsonProcessingException exception) {
+      throw new IllegalStateException(exception);
+    }
   }
 
   Evidence evidence(int userId) {
@@ -235,7 +292,6 @@ public class GroundedAnswerService {
       slots.put("REDUCTION_RATE", percent(option.requiredReductionRate()));
       slots.put("FEASIBILITY", percent(option.historicalFeasibilityRatio()));
       plan = new LinkedHashMap<>();
-      plan.put("goalName", goal.name());
       plan.put("optionType", option.optionType());
       plan.put("reductionBurden", burden(option.requiredReductionRate()));
       plan.put("slots", List.copyOf(slots.keySet()));
@@ -291,4 +347,30 @@ public class GroundedAnswerService {
       Map<String, Object> plan) {}
 
   public record GroundedAnswer(String text, List<ChatCitation> citations) {}
+
+  /** 챗 응답의 answerFailure로 그대로 나가는 실패 사유다. */
+  public enum Failure {
+    DISABLED,
+    CIRCUIT_OPEN,
+    BUSY,
+    RATE_LIMITED,
+    TIMEOUT,
+    PROVIDER_ERROR,
+    INVALID_OUTPUT,
+    UNGROUNDED_NUMBER,
+    UNKNOWN_CITATION,
+    UNKNOWN_SLOT,
+    INTERNAL_ERROR
+  }
+
+  /** answer와 failure 중 정확히 하나만 있다. */
+  public record GroundedResult(GroundedAnswer answer, Failure failure) {
+    static GroundedResult ok(GroundedAnswer answer) {
+      return new GroundedResult(answer, null);
+    }
+
+    public static GroundedResult failed(Failure failure) {
+      return new GroundedResult(null, failure);
+    }
+  }
 }
