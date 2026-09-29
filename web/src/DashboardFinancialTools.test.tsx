@@ -148,6 +148,44 @@ it("shows grounded chat answers with links to their official sources", async () 
   expect(screen.getByRole("link", { name: "청년 월세 지원" })).toHaveAttribute("href", "https://example.go.kr/p7");
 });
 
+it("tells the user when the grounded answer failed and blocks non-https links", async () => {
+  const api = {
+    get: vi.fn(),
+    post: vi.fn()
+      .mockResolvedValueOnce({
+        sessionId: "34e3c490-7a61-4ea4-a223-302cda850381",
+        intent: "UNKNOWN",
+        sessionMode: "STATEFUL",
+        message: "요청을 이해하지 못했습니다.",
+        savingsRecommendations: null,
+        answerSource: "FALLBACK",
+        citations: [],
+        answerFailure: "TIMEOUT",
+      })
+      .mockResolvedValueOnce({
+        sessionId: "34e3c490-7a61-4ea4-a223-302cda850381",
+        intent: "UNKNOWN",
+        sessionMode: "STATEFUL",
+        message: "근거 답변",
+        savingsRecommendations: null,
+        answerSource: "GROUNDED",
+        citations: [{ evidenceId: "P8", type: "POLICY", title: "위험 링크", url: "javascript:alert(1)" }],
+        answerFailure: null,
+      }),
+  };
+  render(<DashboardDialogs api={api} goalId={3} currentPlanVersionId={8} />);
+
+  await userEvent.click(screen.getByRole("button", { name: "AI 도우미 열기" }));
+  await userEvent.type(screen.getByLabelText("메시지"), "질문");
+  await userEvent.click(screen.getByRole("button", { name: "보내기" }));
+  expect(await screen.findByText("AI 답변을 확인된 근거로 만들지 못해 기본 안내를 보여드려요.")).toBeInTheDocument();
+
+  await userEvent.type(screen.getByLabelText("메시지"), "다른 질문");
+  await userEvent.click(screen.getByRole("button", { name: "보내기" }));
+  expect(await screen.findByText("위험 링크")).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "위험 링크" })).not.toBeInTheDocument();
+});
+
 it("opens the existing policy dialog for the POLICY_SEARCH chat intent", async () => {
   const api = {
     get: vi.fn().mockResolvedValue([]),

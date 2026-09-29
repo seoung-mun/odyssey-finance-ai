@@ -293,6 +293,7 @@ export type ChatResponse = {
   savingsRecommendations: SavingsRecommendationResponse | null;
   answerSource: "FIXED" | "GROUNDED" | "FALLBACK";
   citations: ChatCitation[];
+  answerFailure: string | null;
 };
 export type ChatCitation = {
   evidenceId: string;
@@ -978,5 +979,6 @@ export const parseChatResponse = (value: unknown): ChatResponse => {
         url: nullableString(citation.url),
       };
     }),
+    answerFailure: item.answerFailure === undefined ? null : nullableString(item.answerFailure),
   };
 };

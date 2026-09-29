@@ -19,7 +19,18 @@ type ChatMessage = {
   savings?: SavingsRecommendationResponse | null;
   whatIf?: SavingsWhatIfResponse | null;
   citations?: ChatCitation[];
+  failureNote?: string | null;
 };
+
+const failureNote = (failure: string | null) => {
+  if (failure === null) return null;
+  if (failure === "RATE_LIMITED") return "오늘 AI 답변 한도를 모두 사용해 기본 안내를 보여드려요.";
+  if (failure === "BUSY" || failure === "CIRCUIT_OPEN") return "AI 답변이 잠시 혼잡해 기본 안내를 보여드려요.";
+  return "AI 답변을 확인된 근거로 만들지 못해 기본 안내를 보여드려요.";
+};
+
+// 근거 URL은 서버 DB 값이지만, javascript: 같은 스킴이 링크로 렌더링되지 않게 https만 허용한다.
+const safeUrl = (url: string | null) => (url !== null && url.startsWith("https://") ? url : null);
 
 const prompts = [
   { label: "내게 맞는 주거정책 찾아줘", message: "내게 맞는 주거정책 찾아줘" },
@@ -126,6 +137,7 @@ export const AiAssistantDrawer = ({
         savings: response.savingsRecommendations,
         whatIf,
         citations: response.citations,
+        failureNote: failureNote(response.answerFailure),
       }]);
       if (response.intent === "POLICY_SEARCH") {
         onClose();
@@ -170,12 +182,13 @@ export const AiAssistantDrawer = ({
             {messages.map((message) => (
               <div key={message.id} className={`assistant-message ${message.role}`}>
                 <p>{message.text}</p>
+                {message.failureNote && <p className="assistant-failure-note">{message.failureNote}</p>}
                 {message.citations && message.citations.length > 0 && (
                   <ul className="assistant-citations" aria-label="답변 근거">
                     {message.citations.map((citation) => (
                       <li key={citation.evidenceId}>
-                        {citation.url
-                          ? <a href={citation.url} target="_blank" rel="noopener noreferrer">{citation.title}</a>
+                        {safeUrl(citation.url)
+                          ? <a href={safeUrl(citation.url) ?? undefined} target="_blank" rel="noopener noreferrer">{citation.title}</a>
                           : citation.title}
                       </li>
                     ))}

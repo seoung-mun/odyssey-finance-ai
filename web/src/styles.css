@@ -1009,3 +1009,4 @@ code { color: var(--ink); }
 }
 .assistant-citations { margin: .5rem 0 0; padding-left: 1.1rem; font-size: .85rem; color: #727b89; }
 .assistant-citations a { color: inherit; text-decoration: underline; }
+.assistant-failure-note { margin: .35rem 0 0; font-size: .8rem; color: #9a6b1f; }
