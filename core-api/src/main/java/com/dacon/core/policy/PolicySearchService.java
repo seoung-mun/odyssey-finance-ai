@@ -88,6 +88,23 @@ public class PolicySearchService {
     return new PolicyResultsResponse(results);
   }
 
+  /** 챗 근거용: 지원목적과 무관하게 자격 필터를 통과한 ACTIVE 정책을 정책당 하나씩 반환한다. */
+  @Transactional(readOnly = true)
+  public List<PolicyResult> eligiblePolicies(int userId) {
+    PolicyRepository.ChatCatalog catalog = repository.chatCatalog(userId);
+    if (catalog == null) {
+      return List.of();
+    }
+    LocalDate evaluationDate = LocalDate.now(clock);
+    Map<Long, PolicyRepository.Candidate> unique = new LinkedHashMap<>();
+    for (PolicyRepository.Candidate candidate : catalog.candidates()) {
+      if (isEligible(candidate, catalog.profile(), evaluationDate)) {
+        unique.putIfAbsent(candidate.policyId(), candidate);
+      }
+    }
+    return unique.values().stream().map(this::result).toList();
+  }
+
   static boolean isEligible(
       PolicyRepository.Candidate candidate,
       PolicyRepository.UserEligibilityProfile profile,

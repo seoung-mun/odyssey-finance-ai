@@ -38,22 +38,42 @@ public class PolicyRepository {
     }
     Object[] row = (Object[]) header.getFirst();
     long snapshotId = ((Number) row[0]).longValue();
-    List<Candidate> candidates =
-        entityManager
-            .createNativeQuery(
-                "select pv.id,p.id,p.title,p.summary,p.plan_connection,pv.source_version,pv.last_verified_at,pv.calculation_mode,c.embedding::text,c.metadata::text,ps.organization,ps.official_url,pvs.source_locator,exists(select 1 from policy_calculation_rules r where r.policy_version_id=pv.id),app_status.decision,eligibility.region_scope,coalesce((select jsonb_agg(btrim(region.region_code) order by region.region_code) from policy_version_regions region where region.policy_version_id=pv.id),'[]'::jsonb)::text,eligibility.age_min,eligibility.age_max from policy_index_snapshots s join policy_snapshot_versions sv on sv.snapshot_id=s.id join policy_versions pv on pv.id=sv.policy_version_id join policies p on p.id=pv.policy_id join policy_chunks c on c.policy_version_id=pv.id join policy_version_sources pvs on pvs.policy_version_id=pv.id and pvs.is_primary join policy_sources ps on ps.id=pvs.policy_source_id left join policy_version_application_status app_status on app_status.policy_version_id=pv.id left join policy_version_eligibility eligibility on eligibility.policy_version_id=pv.id where s.id=:snapshot and p.support_goal=:goal and pv.review_status='APPROVED' and (pv.effective_from is null or pv.effective_from<=current_date) and (pv.effective_to is null or pv.effective_to>=current_date)")
-            .setParameter("snapshot", snapshotId)
-            .setParameter("goal", supportGoal)
-            .getResultList()
-            .stream()
-            .map(value -> candidate((Object[]) value))
-            .toList();
+    List<Candidate> candidates = candidates(snapshotId, supportGoal);
     return new SearchCatalog(
         snapshotId,
         vector((String) row[1]),
         read((String) row[2], new TypeReference<List<PolicyQuestion>>() {}),
         new UserEligibilityProfile(nullableText(row[3]), date(row[4])),
         candidates);
+  }
+
+  /** 챗 근거용: ACTIVE snapshot의 모든 지원목적 후보와 사용자 자격 프로필을 읽는다. */
+  ChatCatalog chatCatalog(int userId) {
+    List<?> header =
+        entityManager
+            .createNativeQuery(
+                "select s.id, btrim(up.region_code), up.birth_date from policy_index_snapshots s left join user_profiles up on up.user_id=:user where s.status='ACTIVE'")
+            .setParameter("user", userId)
+            .getResultList();
+    if (header.size() != 1) {
+      return null;
+    }
+    Object[] row = (Object[]) header.getFirst();
+    long snapshotId = ((Number) row[0]).longValue();
+    return new ChatCatalog(
+        new UserEligibilityProfile(nullableText(row[1]), date(row[2])), candidates(snapshotId, ""));
+  }
+
+  private List<Candidate> candidates(long snapshotId, String supportGoal) {
+    return entityManager
+        .createNativeQuery(
+            "select pv.id,p.id,p.title,p.summary,p.plan_connection,pv.source_version,pv.last_verified_at,pv.calculation_mode,c.embedding::text,c.metadata::text,ps.organization,ps.official_url,pvs.source_locator,exists(select 1 from policy_calculation_rules r where r.policy_version_id=pv.id),app_status.decision,eligibility.region_scope,coalesce((select jsonb_agg(btrim(region.region_code) order by region.region_code) from policy_version_regions region where region.policy_version_id=pv.id),'[]'::jsonb)::text,eligibility.age_min,eligibility.age_max from policy_index_snapshots s join policy_snapshot_versions sv on sv.snapshot_id=s.id join policy_versions pv on pv.id=sv.policy_version_id join policies p on p.id=pv.policy_id join policy_chunks c on c.policy_version_id=pv.id join policy_version_sources pvs on pvs.policy_version_id=pv.id and pvs.is_primary join policy_sources ps on ps.id=pvs.policy_source_id left join policy_version_application_status app_status on app_status.policy_version_id=pv.id left join policy_version_eligibility eligibility on eligibility.policy_version_id=pv.id where s.id=:snapshot and (:goal='' or p.support_goal=:goal) and pv.review_status='APPROVED' and (pv.effective_from is null or pv.effective_from<=current_date) and (pv.effective_to is null or pv.effective_to>=current_date)")
+        .setParameter("snapshot", snapshotId)
+        .setParameter("goal", supportGoal)
+        .getResultList()
+        .stream()
+        .map(value -> candidate((Object[]) value))
+        .toList();
   }
 
   void record(long snapshotId, String supportGoal, List<Long> versionIds, long latencyMs) {
@@ -208,6 +228,8 @@ public class PolicyRepository {
       List<PolicyQuestion> questions,
       UserEligibilityProfile profile,
       List<Candidate> candidates) {}
+
+  record ChatCatalog(UserEligibilityProfile profile, List<Candidate> candidates) {}
 
   record UserEligibilityProfile(String regionCode, LocalDate birthDate) {}
 

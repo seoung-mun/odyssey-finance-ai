@@ -25,6 +25,7 @@ class PolicySearchHttpPostgresTest extends com.dacon.core.PostgresIntegrationTes
   @Autowired private PolicyArtifactImportService importer;
   @Autowired private ObjectMapper mapper;
   @Autowired private JdbcTemplate jdbc;
+  @Autowired private PolicySearchService searchService;
 
   private final HttpClient http = HttpClient.newHttpClient();
   private String accessToken;
@@ -43,6 +44,25 @@ class PolicySearchHttpPostgresTest extends com.dacon.core.PostgresIntegrationTes
     accessToken = mapper.readTree(response.body()).path("accessToken").asText();
     jdbc.update(
         "insert into user_profiles(user_id,birth_date,region_code) select user_id,date '2000-01-01','11110' from social_accounts where provider_subject='e2e:task3-policy-http' on conflict (user_id) do update set birth_date=excluded.birth_date,region_code=excluded.region_code");
+  }
+
+  @Test
+  void chatEvidenceReturnsEveryEligiblePolicyOnceAcrossGoals() {
+    int userId =
+        jdbc.queryForObject(
+            "select user_id from social_accounts where provider_subject='e2e:task3-policy-http'",
+            Integer.class);
+
+    var eligible = searchService.eligiblePolicies(userId);
+    assertThat(eligible).hasSize(4);
+    assertThat(eligible)
+        .extracting(result -> result.source().officialUrl())
+        .allMatch(url -> url.startsWith("https://example.invalid/policy/"));
+
+    jdbc.update("update user_profiles set region_code='26110' where user_id=?", userId);
+    assertThat(searchService.eligiblePolicies(userId)).isEmpty();
+    jdbc.update("delete from user_profiles where user_id=?", userId);
+    assertThat(searchService.eligiblePolicies(userId)).isEmpty();
   }
 
   @Test
