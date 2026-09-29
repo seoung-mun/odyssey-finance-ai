@@ -83,6 +83,16 @@ Playwright로 검증한다.
 - [ ] 실제 auth 레인의 Playwright trace에서 token·cookie를 남기지 않도록 trace 정책을
   분리한다. (Playwright 자체가 이번 웨이브 범위 밖)
 
+## P1 — 챗 근거 기반 답변(RAG)
+
+- [ ] `OPENROUTER_API_KEY`로 실제 `anthropic/claude-sonnet-4.6` 호출을 검증하고 GROUNDED 비율·
+  FALLBACK 사유 분포·p95 지연(8s deadline)을 `docs/QA-결과.md`에 남긴다. 현재는 가짜 서버로
+  payload(`provider.data_collection=deny`, 개인 숫자 미포함)만 검증했다.
+- [ ] 운영 secret store에 `OPENROUTER_API_KEY`를 넣고 `CHAT_RAG_ENABLED`를 켤지 결정한다(기본 off).
+- [ ] 골든 쿼리를 운영 approved-23 키로 다시 만들고 사람 승인을 받는다. 현재 파일은 후보 코퍼스
+  키만 가리킨다(`docs/evals/chat-rag.md` 검색 품질 절).
+- [ ] 정책이 100개를 넘으면 KURE 런타임 검색(별도 `embedding` 컨테이너, RSS 약 1.2GiB)을 재결정한다.
+
 ## P1 — 운영 보안·배포
 
 - [ ] 실제 API domain을 Caddy site address로 설정하고 HTTPS 인증서·80→443 redirect·cookie·
