@@ -79,6 +79,12 @@ services:
       EXPLANATION_TIMEOUT: ${EXPLANATION_TIMEOUT:-15s}
       CHAT_AI_ENABLED: ${CHAT_AI_ENABLED:-false}
       CHAT_RAG_ENABLED: ${CHAT_RAG_ENABLED:-false}
+      # 로컬 Ollama: CHAT_RAG_PROVIDER=ollama CHAT_RAG_BASE_URL=http://host.docker.internal:11434
+      # CHAT_RAG_MODEL=qwen3:8b-rag. Docker Desktop 컨테이너는 Metal GPU를 못 써서 host Ollama를 쓴다.
+      CHAT_RAG_PROVIDER: ${CHAT_RAG_PROVIDER:-openrouter}
+      CHAT_RAG_BASE_URL: ${CHAT_RAG_BASE_URL:-https://openrouter.ai/api}
+      CHAT_RAG_MODEL: ${CHAT_RAG_MODEL:-anthropic/claude-sonnet-4.6}
+      CHAT_RAG_TIMEOUT: ${CHAT_RAG_TIMEOUT:-8s}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       CHAT_TIMEOUT: ${CHAT_TIMEOUT:-3s}
       OLLAMA_URL: http://ollama:11434

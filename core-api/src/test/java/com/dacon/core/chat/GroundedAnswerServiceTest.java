@@ -130,7 +130,12 @@ class GroundedAnswerServiceTest {
   private GroundedAnswerService service(Duration timeout) {
     String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
     return new GroundedAnswerService(
-        ChatRagConfig.create(baseUrl, "test-key", "anthropic/claude-sonnet-4.6", timeout),
+        ChatRagConfig.create(
+            ChatRagConfig.Provider.OPENROUTER,
+            baseUrl,
+            "test-key",
+            "anthropic/claude-sonnet-4.6",
+            timeout),
         policies,
         savings,
         planning,
@@ -170,7 +175,7 @@ class GroundedAnswerServiceTest {
   @Test
   void groundedAnswerSubstitutesSlotsAndKeepsPersonalNumbersLocal() {
     reply.set(
-        "```json\n{\"text\":\"월 20만원 지원이 있어요. 목표 {{TARGET_AMOUNT}}까지 {{REDUCTION_RATE}} 줄여야 해요.\",\"citations\":[\"P7\"]}\n```");
+        "```json\n{\"text\":\"월세 지원으로 월 20만원을 받을 수 있어요(P7). 목표 {{TARGET_AMOUNT}}까지 {{REDUCTION_RATE}}% 줄여야 해요.\",\"citations\":[\"P7\"]}\n```");
 
     var answer =
         service(Duration.ofSeconds(5)).answer(USER_ID, "월급 500만원인데 월세 지원 있어? 010-1234-5678");
@@ -298,5 +303,25 @@ class GroundedAnswerServiceTest {
     for (Thread thread : inFlight) {
       thread.join();
     }
+  }
+
+  @Test
+  void citationUnrelatedToAnswerIsDroppedWithItsNumbers() {
+    reply.set("{\"text\":\"한 달 한도는 {{RECOMMENDED_MONTHLY}}예요.\",\"citations\":[\"P7\"]}");
+    var ok = service(Duration.ofSeconds(5)).answer(USER_ID, "한 달에 얼마 써도 돼?");
+    assertThat(ok.failure()).isNull();
+    assertThat(ok.answer().citations()).isEmpty();
+
+    reply.set("{\"text\":\"한 달 20만원까지 괜찮아요.\",\"citations\":[\"P7\"]}");
+    assertThat(service(Duration.ofSeconds(5)).answer(USER_ID, "한 달에 얼마 써도 돼?").failure())
+        .isEqualTo(GroundedAnswerService.Failure.UNGROUNDED_NUMBER);
+  }
+
+  @Test
+  void slotUnitsAreNotDuplicated() {
+    var slots = java.util.Map.of("REMAINING_MONTHS", "40개월", "TARGET_AMOUNT", "300,000,000원");
+    assertThat(
+            GroundedAnswerService.substitute("{{REMAINING_MONTHS}}개월, {{TARGET_AMOUNT}} 원", slots))
+        .isEqualTo("40개월, 300,000,000원");
   }
 }

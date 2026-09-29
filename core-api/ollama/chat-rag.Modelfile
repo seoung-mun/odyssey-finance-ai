@@ -1,0 +1,6 @@
+# 로컬 챗 RAG 평가용. 근거 전체(약 6~9k 토큰)가 잘리지 않도록 컨텍스트를 고정한다.
+# OpenAI 호환 API로는 num_ctx를 요청마다 줄 수 없어서 파생 모델로 둔다.
+# ollama create qwen3:8b-rag -f core-api/ollama/chat-rag.Modelfile
+FROM qwen3:8b
+PARAMETER num_ctx 16384
+PARAMETER temperature 0.2

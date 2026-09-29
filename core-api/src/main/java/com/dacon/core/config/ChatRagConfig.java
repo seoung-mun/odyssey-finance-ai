@@ -21,16 +21,38 @@ public class ChatRagConfig {
   @Bean
   @ConditionalOnProperty(name = "app.chat-rag-enabled", havingValue = "true")
   ChatClient ragChatClient(
-      @Value("${app.openrouter-base-url:https://openrouter.ai/api}") String baseUrl,
+      @Value("${app.chat-rag-provider:openrouter}") String provider,
+      @Value("${app.chat-rag-base-url:https://openrouter.ai/api}") String baseUrl,
       @Value("${app.openrouter-api-key}") String apiKey,
       @Value("${app.chat-rag-model:anthropic/claude-sonnet-4.6}") String model,
       @Value("${app.chat-rag-timeout:8s}") Duration timeout) {
-    return create(baseUrl, apiKey, model, timeout);
+    return create(
+        Provider.valueOf(provider.toUpperCase(java.util.Locale.ROOT)),
+        baseUrl,
+        apiKey,
+        model,
+        timeout);
   }
 
-  public static ChatClient create(String baseUrl, String apiKey, String model, Duration timeout) {
-    if (apiKey == null || apiKey.isBlank()) {
-      throw new IllegalStateException("app.chat-rag-enabled=true requires OPENROUTER_API_KEY");
+  /** OpenAI 호환 API 두 곳만 지원한다. 요청 본문에 붙는 provider 전용 필드만 다르다. */
+  public enum Provider {
+    // 학습·보관하는 provider로 라우팅하지 않는다(docs/evals/chat-rag.md 데이터 경계).
+    OPENROUTER(Map.of("provider", Map.of("data_collection", "deny"))),
+    // qwen3 계열 thinking을 끈다. 켜 두면 추론 토큰으로 deadline을 넘긴다.
+    OLLAMA(Map.of("reasoning_effort", "none"));
+
+    private final Map<String, Object> extraBody;
+
+    Provider(Map<String, Object> extraBody) {
+      this.extraBody = extraBody;
+    }
+  }
+
+  public static ChatClient create(
+      Provider provider, String baseUrl, String apiKey, String model, Duration timeout) {
+    if (provider == Provider.OPENROUTER && (apiKey == null || apiKey.isBlank())) {
+      throw new IllegalStateException(
+          "app.chat-rag-provider=openrouter requires OPENROUTER_API_KEY");
     }
     JdkClientHttpRequestFactory factory =
         new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(timeout).build());
@@ -38,7 +60,7 @@ public class ChatRagConfig {
     OpenAiApi api =
         OpenAiApi.builder()
             .baseUrl(baseUrl)
-            .apiKey(apiKey)
+            .apiKey(apiKey == null || apiKey.isBlank() ? "ollama" : apiKey)
             .restClientBuilder(RestClient.builder().requestFactory(factory))
             .build();
     OpenAiChatOptions options =
@@ -46,8 +68,7 @@ public class ChatRagConfig {
             .model(model)
             .maxTokens(800)
             .temperature(0.2)
-            // 학습·보관하는 provider로 라우팅하지 않는다(docs/evals/chat-rag.md 데이터 경계).
-            .extraBody(Map.of("provider", Map.of("data_collection", "deny")))
+            .extraBody(provider.extraBody)
             .build();
     OpenAiChatModel chatModel =
         OpenAiChatModel.builder()
