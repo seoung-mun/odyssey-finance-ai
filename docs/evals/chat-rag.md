@@ -41,13 +41,37 @@ KURE 자유질의 검색은 오프라인 측정만 하고, 정책이 100개를 �
 
 FALLBACK은 현재 고정 문구(`ChatService.message()`)이며 HTTP 200이다.
 
-## 장애·동시성
+## 장애 격리와 실패 계약
 
-- 전체 deadline 8s. 초과·4xx·5xx·키 누락·파싱 실패는 FALLBACK. Spring AI 재시도는 끈다.
-- 세션 lock TTL 5s → 15s(deadline보다 길게). 경합은 기존대로 409.
-- kill-switch `app.chat-rag-enabled=false`(기본값)면 응답에 `answerSource=FIXED`, `citations=[]`만
-  추가되고 나머지는 현재와 같다.
-- 사용자별 일 30회 상한(Redis INCR). 초과나 Redis 장애면 호출하지 않고 FALLBACK.
+LLM 경로의 어떤 실패도 예외·5xx로 올라가지 않는다. `GroundedAnswerService.answer()`는
+`GroundedResult(answer | failure)`를 반환하고, `ChatService`는 혹시 모를 예외도 한 번 더 잡는다.
+응답은 항상 200이며 `answerSource=FALLBACK`과 `answerFailure` 사유가 함께 나간다.
+
+| answerFailure | 조건 | 외부 호출 |
+|---|---|---|
+| `CIRCUIT_OPEN` | provider 연속 실패 5회 뒤 30s | 안 함 |
+| `BUSY` | 동시 호출 8개 초과(bulkhead, 대기 없이 즉시) | 안 함 |
+| `RATE_LIMITED` | 사용자 일 30회 초과 또는 Redis 장애 | 안 함 |
+| `TIMEOUT` | 8s deadline 초과 | 취소 |
+| `PROVIDER_ERROR` | 4xx·5xx·연결 실패 | 함 |
+| `INVALID_OUTPUT` | JSON 아님·빈 text | 함 |
+| `UNGROUNDED_NUMBER`·`UNKNOWN_CITATION`·`UNKNOWN_SLOT` | 검증 실패 | 함 |
+| `INTERNAL_ERROR` | 근거 조립 등 예상 밖 예외 | 안 함/함 |
+
+- Tomcat은 platform thread라 느린 provider가 요청 스레드를 붙잡으면 API 전체가 느려진다. bulkhead
+  8개가 챗이 점유할 수 있는 요청 스레드 상한이다.
+- 세션 lock TTL은 15s(deadline 8s보다 길게). 경합은 기존대로 409.
+- kill-switch `app.chat-rag-enabled=false`(기본값)면 `answerSource=FIXED`.
+
+## 컨텍스트와 보안 모델
+
+- 컨텍스트: system 규칙 + 사용자 메시지 JSON 하나(`question` 마스킹본, `plan`{optionType,
+  reductionBurden, slot 이름}, `evidence`[정책·적금 공개 텍스트]). 단일 턴이며 대화 이력·이전 답변을
+  보내지 않는다. 사용자가 입력한 목표 이름은 보내지 않는다.
+- 격리: LLM에는 도구·DB 접근이 없다. 근거는 JWT의 userId로 서버가 조립하므로 다른 사용자 데이터가
+  컨텍스트에 들어갈 경로가 없다. 답변 캐시·공유 메모리도 없다.
+- 프롬프트 인젝션: 막는 것은 숫자·인용·slot 조작과 링크 주입(링크는 서버 citation의 https URL만)이다.
+  문장 내용 자체(잘못된 조언, 부적절한 표현)는 검증하지 못한다 — 남은 위험으로 둔다.
 
 ## 검색 품질 (오프라인 참고, 합격 근거 아님)
 
