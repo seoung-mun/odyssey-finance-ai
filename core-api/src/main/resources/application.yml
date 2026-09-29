@@ -35,6 +35,10 @@ app:
   explanation-timeout: ${EXPLANATION_TIMEOUT:15s}
   chat-ai-enabled: ${CHAT_AI_ENABLED:false}
   chat-timeout: ${CHAT_TIMEOUT:3s}
+  chat-rag-enabled: ${CHAT_RAG_ENABLED:false}
+  chat-rag-timeout: ${CHAT_RAG_TIMEOUT:8s}
+  chat-rag-model: ${CHAT_RAG_MODEL:anthropic/claude-sonnet-4.6}
+  openrouter-api-key: ${OPENROUTER_API_KEY:}
   explanation-stream: ${EXPLANATION_STREAM:explanation-jobs}
   finlife-api-key: ${FINLIFE_API_KEY:}
   finlife-base-url: ${FINLIFE_BASE_URL:https://finlife.fss.or.kr/finlifeapi}

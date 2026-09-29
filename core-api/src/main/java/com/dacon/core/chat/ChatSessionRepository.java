@@ -14,7 +14,7 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class ChatSessionRepository {
   static final Duration SESSION_TTL = Duration.ofMinutes(45);
-  private static final Duration LOCK_TTL = Duration.ofSeconds(5);
+  private static final Duration LOCK_TTL = Duration.ofSeconds(15);
   private static final int MAX_BYTES = 4096;
   private static final DefaultRedisScript<Long> RELEASE =
       new DefaultRedisScript<>(

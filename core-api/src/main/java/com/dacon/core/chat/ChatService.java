@@ -21,14 +21,17 @@ public class ChatService {
   private final IntentClassifierPort classifier;
   private final ChatSessionRepository sessions;
   private final SavingsRecommendationService savings;
+  private final GroundedAnswerService groundedAnswers;
 
   public ChatService(
       IntentClassifierPort classifier,
       ChatSessionRepository sessions,
-      SavingsRecommendationService savings) {
+      SavingsRecommendationService savings,
+      GroundedAnswerService groundedAnswers) {
     this.classifier = classifier;
     this.sessions = sessions;
     this.savings = savings;
+    this.groundedAnswers = groundedAnswers;
   }
 
   public ChatResponse respond(int userId, ChatRequest request) {
@@ -40,7 +43,11 @@ public class ChatService {
     } catch (RuntimeException exception) {
       log.warn("Redis 장애로 챗 요청을 stateless fallback으로 처리합니다.");
       return response(
-          userId, sessionId, "STATELESS_FALLBACK", classifier.classify(request.message()));
+          userId,
+          sessionId,
+          "STATELESS_FALLBACK",
+          classifier.classify(request.message()),
+          request.message());
     }
     if (!locked) {
       throw new ApiException(HttpStatus.CONFLICT, "CHAT_SESSION_BUSY", "같은 대화의 이전 요청을 처리하고 있습니다.");
@@ -58,16 +65,20 @@ public class ChatService {
       } catch (RuntimeException exception) {
         log.warn("Redis 장애로 챗 요청을 stateless fallback으로 처리합니다.");
         return response(
-            userId, sessionId, "STATELESS_FALLBACK", classifier.classify(request.message()));
+            userId,
+            sessionId,
+            "STATELESS_FALLBACK",
+            classifier.classify(request.message()),
+            request.message());
       }
       ChatIntent intent = classifier.classify(request.message());
       try {
         sessions.save(state.append(intent, request.selection()));
       } catch (RuntimeException exception) {
         log.warn("Redis 장애로 챗 요청을 stateless fallback으로 처리합니다.");
-        return response(userId, sessionId, "STATELESS_FALLBACK", intent);
+        return response(userId, sessionId, "STATELESS_FALLBACK", intent, request.message());
       }
-      return response(userId, sessionId, "STATEFUL", intent);
+      return response(userId, sessionId, "STATEFUL", intent, request.message());
     } finally {
       try {
         sessions.unlock(sessionId, lockToken);
@@ -84,10 +95,24 @@ public class ChatService {
     return state;
   }
 
-  private ChatResponse response(int userId, String sessionId, String mode, ChatIntent intent) {
+  private ChatResponse response(
+      int userId, String sessionId, String mode, ChatIntent intent, String userMessage) {
     RecommendationListResponse recommendations =
         intent == ChatIntent.SAVINGS_RECOMMENDATION ? savings.recommendations(userId) : null;
-    return new ChatResponse(sessionId, intent, mode, message(intent), recommendations);
+    if (intent != ChatIntent.UNKNOWN || !groundedAnswers.enabled()) {
+      return new ChatResponse(
+          sessionId, intent, mode, message(intent), recommendations, "FIXED", List.of());
+    }
+    return groundedAnswers
+        .answer(userId, userMessage)
+        .map(
+            answer ->
+                new ChatResponse(
+                    sessionId, intent, mode, answer.text(), null, "GROUNDED", answer.citations()))
+        .orElseGet(
+            () ->
+                new ChatResponse(
+                    sessionId, intent, mode, message(intent), null, "FALLBACK", List.of()));
   }
 
   private String message(ChatIntent intent) {

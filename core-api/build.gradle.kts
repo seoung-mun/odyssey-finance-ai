@@ -34,6 +34,8 @@ dependencies {
     implementation("org.springframework.security:spring-security-oauth2-jose")
     implementation("org.springframework.boot:spring-boot-starter-data-redis")
     implementation("org.springframework.ai:spring-ai-starter-model-ollama")
+    // 챗 RAG의 OpenRouter 호출용. starter가 아닌 모듈만 써서 ChatModel 자동 설정이 Ollama와 겹치지 않게 한다.
+    implementation("org.springframework.ai:spring-ai-openai")
     implementation("org.flywaydb:flyway-core")
     runtimeOnly("org.flywaydb:flyway-database-postgresql")
     runtimeOnly("org.postgresql:postgresql")

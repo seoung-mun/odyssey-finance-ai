@@ -1124,7 +1124,10 @@ paths:
       tags: [chat]
       summary: 자유입력 메시지 intent 분류와 기능 응답
       description: |
-        LLM은 로컬에서 intent enum만 분류하며 금액과 계산 결과를 생성하지 않는다.
+        intent가 UNKNOWN이고 근거 기반 답변이 켜져 있으면 외부 LLM이 공개 정책·적금 근거와
+        개인 수치 slot만으로 답하고, Core가 인용·숫자·slot을 검증한 뒤 slot을 엔진 확정값으로
+        치환한다(`answerSource=GROUNDED`). 검증·시간초과·상한 초과면 고정 문구(`FALLBACK`)다.
+        그 외 intent와 kill-switch off는 고정 문구(`FIXED`)다. 금액과 계산 결과를 LLM이 만들지 않는다.
         자유입력 원문은 Redis에 저장하지 않고 intent와 정수형 선택값만 저장한다.
         Redis 장애 시 현재 메시지를 무상태 fallback으로 처리해 200을 유지한다.
       requestBody:
@@ -1238,9 +1241,18 @@ components:
           allOf: [{ $ref: '#/components/schemas/ChatSelection' }]
           nullable: true
 
+    ChatCitation:
+      type: object
+      required: [evidenceId, type, title]
+      properties:
+        evidenceId: { type: string, description: '정책은 P{policyVersionId}, 적금은 S{productId}-{optionId}' }
+        type: { type: string, enum: [POLICY, SAVINGS] }
+        title: { type: string }
+        url: { type: string, format: uri, nullable: true, description: 정책 공식 페이지 }
+
     ChatMessageResponse:
       type: object
-      required: [sessionId, intent, sessionMode, message]
+      required: [sessionId, intent, sessionMode, message, answerSource, citations]
       properties:
         sessionId: { type: string, format: uuid }
         intent:
@@ -1251,6 +1263,11 @@ components:
         savingsRecommendations:
           allOf: [{ $ref: '#/components/schemas/SavingsRecommendationList' }]
           nullable: true
+        answerSource: { type: string, enum: [FIXED, GROUNDED, FALLBACK] }
+        citations:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/ChatCitation' }
 
     SavingsCondition:
       type: object

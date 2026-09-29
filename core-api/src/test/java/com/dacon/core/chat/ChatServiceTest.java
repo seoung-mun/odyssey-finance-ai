@@ -22,7 +22,9 @@ class ChatServiceTest {
   private final IntentClassifierPort classifier = mock(IntentClassifierPort.class);
   private final ChatSessionRepository sessions = mock(ChatSessionRepository.class);
   private final SavingsRecommendationService savings = mock(SavingsRecommendationService.class);
-  private final ChatService service = new ChatService(classifier, sessions, savings);
+  private final GroundedAnswerService groundedAnswers = mock(GroundedAnswerService.class);
+  private final ChatService service =
+      new ChatService(classifier, sessions, savings, groundedAnswers);
 
   @Test
   void storesOnlyIntentAndStructuredSelection() {
@@ -72,5 +74,52 @@ class ChatServiceTest {
     var result = service.respond(7, new ChatRequest(null, "모호한 말", null));
 
     assertThat(result.message()).isEqualTo(ChatService.UNKNOWN_MESSAGE);
+  }
+
+  @Test
+  void unknownUsesGroundedAnswerWhenEnabled() {
+    when(sessions.tryLock(any(), any())).thenReturn(true);
+    when(sessions.find(any())).thenReturn(Optional.empty());
+    when(classifier.classify("월세 지원 있어?")).thenReturn(ChatIntent.UNKNOWN);
+    when(groundedAnswers.enabled()).thenReturn(true);
+    var citation = new ChatDtos.ChatCitation("P7", "POLICY", "청년 월세 지원", "https://example.go.kr");
+    when(groundedAnswers.answer(7, "월세 지원 있어?"))
+        .thenReturn(
+            Optional.of(new GroundedAnswerService.GroundedAnswer("있어요.", List.of(citation))));
+
+    var result = service.respond(7, new ChatRequest(null, "월세 지원 있어?", null));
+
+    assertThat(result.answerSource()).isEqualTo("GROUNDED");
+    assertThat(result.message()).isEqualTo("있어요.");
+    assertThat(result.citations()).containsExactly(citation);
+  }
+
+  @Test
+  void failedGroundedAnswerFallsBackToFixedMessage() {
+    when(sessions.tryLock(any(), any())).thenReturn(true);
+    when(sessions.find(any())).thenReturn(Optional.empty());
+    when(classifier.classify("질문")).thenReturn(ChatIntent.UNKNOWN);
+    when(groundedAnswers.enabled()).thenReturn(true);
+    when(groundedAnswers.answer(7, "질문")).thenReturn(Optional.empty());
+
+    var result = service.respond(7, new ChatRequest(null, "질문", null));
+
+    assertThat(result.answerSource()).isEqualTo("FALLBACK");
+    assertThat(result.message()).isEqualTo(ChatService.UNKNOWN_MESSAGE);
+    assertThat(result.citations()).isEmpty();
+  }
+
+  @Test
+  void knownIntentNeverCallsGroundedAnswer() {
+    when(sessions.tryLock(any(), any())).thenReturn(true);
+    when(sessions.find(any())).thenReturn(Optional.empty());
+    when(classifier.classify("도움말")).thenReturn(ChatIntent.HELP);
+    when(groundedAnswers.enabled()).thenReturn(true);
+
+    var result = service.respond(7, new ChatRequest(null, "도움말", null));
+
+    assertThat(result.answerSource()).isEqualTo("FIXED");
+    org.mockito.Mockito.verify(groundedAnswers, org.mockito.Mockito.never())
+        .answer(any(Integer.class), any());
   }
 }

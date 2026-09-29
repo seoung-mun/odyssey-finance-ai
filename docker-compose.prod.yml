@@ -67,6 +67,8 @@ services:
       APP_CORS_ALLOWED_ORIGIN: ${APP_CORS_ALLOWED_ORIGIN:?APP_CORS_ALLOWED_ORIGIN을 설정하세요}
       EXPLANATION_AI_ENABLED: "false"
       CHAT_AI_ENABLED: "false"
+      CHAT_RAG_ENABLED: ${CHAT_RAG_ENABLED:-false}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       FINLIFE_API_KEY: ${FINLIFE_API_KEY:-}
     depends_on:
       postgres:
